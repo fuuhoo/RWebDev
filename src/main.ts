@@ -58,6 +58,12 @@ function toast(msg: string, isErr = false) {
 
 function connId() { return activeConnectionId ?? undefined; }
 
+/** 目录路径统一带结尾斜杠：群晖的 Apache 对集合 URL 必须带 /，否则 PROPFIND 会 404 */
+function dirPath(p: string) {
+  const s = p.replace(/\/+$/, "");
+  return s ? s + "/" : "/";
+}
+
 function clearSession() {
   activeConnectionId = null;
   activeProfile = null;
@@ -90,10 +96,17 @@ async function refresh() {
 function drawToolbar() {
   renderToolbar(toolbarEl, currentPath, {
     onNavigate: (p) => { currentPath = p; refresh(); },
+    onUp: () => {
+      const parts = currentPath.split("/").filter(Boolean);
+      parts.pop();
+      currentPath = parts.length ? "/" + parts.join("/") + "/" : "";
+      refresh();
+    },
     onCreateFolder: async () => {
       const name = prompt("文件夹名称");
       if (!name) return;
-      try { await api.createFolder((currentPath ? currentPath + "/" : "") + name, connId()); refresh(); }
+      const base = currentPath.replace(/\/+$/, "");
+      try { await api.createFolder((base ? base + "/" : "") + name, connId()); refresh(); }
       catch (e) { toast("创建失败：" + e, true); }
     },
     onUpload: uploadFiles,
@@ -103,7 +116,7 @@ function drawToolbar() {
 }
 
 const tableEvents = {
-  onOpen: (e: FileEntry) => { if (e.isDir) { currentPath = e.path; refresh(); } },
+  onOpen: (e: FileEntry) => { if (e.isDir) { currentPath = dirPath(e.path); refresh(); } },
   onDownload: async (e: FileEntry) => {
     try {
       const saved = await api.downloadFile(e.path, connId());
