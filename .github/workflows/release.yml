@@ -21,6 +21,8 @@ jobs:
       fail-fast: false
       matrix:
         os:
+          # 目前只发 Windows 版本。macOS 暂时不发布，
+          # 需要时在这里加 macos-latest 并同步放开 tauri.conf.json 的 bundle.targets。
           - windows-latest
 
     runs-on: ${{ matrix.os }}

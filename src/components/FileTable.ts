@@ -1,4 +1,5 @@
 import { formatDate, formatSize, iconFor } from "../lib/format";
+import { canPreview } from "../lib/preview";
 import type { FileEntry } from "../lib/types";
 
 export interface TableEvents {
@@ -39,7 +40,7 @@ export function renderFileTable(root: HTMLElement, entries: FileEntry[], query: 
             <td>${e.isDir ? "—" : formatSize(e.size)}</td>
             <td>${formatDate(e.modified)}</td>
             <td><div class="actions">
-              ${e.isDir ? "" : `<button class="ghost small" data-act="preview">预览</button>
+              ${e.isDir ? "" : `${canPreview(e.name, e.size) ? `<button class="ghost small" data-act="preview">预览</button>` : ""}
                                 <button class="ghost small" data-act="download">下载</button>`}
               <button class="ghost small" data-act="rename">重命名</button>
               <button class="ghost small danger" data-act="delete">删除</button>

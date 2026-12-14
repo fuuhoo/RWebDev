@@ -125,8 +125,30 @@ tbody tr.selected { background: #1d2f4d; }
   position: fixed; bottom: 20px; right: 20px; z-index: 100;
   background: var(--panel-2); border: 1px solid var(--border);
   padding: 10px 14px; border-radius: 8px;
+  display: flex; align-items: center; gap: 10px;
+  max-width: 70vw;
 }
+.toast span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.toast button { flex: none; }
 .toast.err { border-color: var(--danger); }
+
+/* 拖放上传遮罩 */
+.drop-overlay {
+  position: fixed; inset: 0; z-index: 200;
+  display: none; align-items: center; justify-content: center;
+  background: rgba(8, 12, 20, .72);
+  backdrop-filter: blur(2px);
+}
+.drop-inner {
+  text-align: center;
+  border: 2px dashed var(--accent);
+  border-radius: 14px;
+  padding: 36px 56px;
+  background: var(--panel);
+}
+.drop-icon { font-size: 44px; line-height: 1; }
+.drop-title { margin-top: 12px; font-size: 17px; font-weight: 600; }
+.drop-sub { margin-top: 6px; color: var(--muted); font-size: 13px; }
 .conn-list { display: flex; flex-direction: column; gap: 6px; max-height: 50vh; overflow: auto; margin: 8px 0; }
 .conn-item {
   display: flex; align-items: center; gap: 10px;

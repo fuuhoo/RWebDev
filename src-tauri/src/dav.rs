@@ -604,7 +604,7 @@ pub async fn http_get(cfg: &DavConfig, url: &str) -> Result<Vec<u8>, String> {
     Ok(r.bytes().await.map_err(|e| e.to_string())?.to_vec())
 }
 
-async fn cfg_and_client(state: &DavState, connection_id: Option<String>) -> Result<(String, DavConfig, reqwest::Client), String> {
+pub(crate) async fn cfg_and_client(state: &DavState, connection_id: Option<String>) -> Result<(String, DavConfig, reqwest::Client), String> {
     let (id, cfg) = resolve_cfg(state, connection_id).await?;
     let c = state.get_client(&id, &cfg).await;
     Ok((id, cfg, c))
@@ -757,7 +757,44 @@ pub struct ProgressEvent {
 pub async fn upload_local_file(app: AppHandle, state: State<'_, DavState>, local_path: String, transfer_id: String, connection_id: Option<String>, upload_root: Option<String>, upload_path: Option<String>) -> Result<String, String> {
     let (id, cfg, c) = cfg_and_client(&state, connection_id).await?;
     let lp = std::path::PathBuf::from(&local_path);
-    let total = std::fs::metadata(&lp).map(|m| m.len()).unwrap_or(0);
+    let meta = tokio::fs::metadata(&lp).await.map_err(|e| e.to_string())?;
+    if meta.is_dir() {
+        // 拖进来的是文件夹：先建同名目录，再把里面的文件按相对路径逐个传上去
+        let name = lp.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "folder".into());
+        let base = dav_root_base(&cfg.url, upload_root.as_deref());
+        let dir_path = join_upload_name(&base, upload_path.as_deref(), &name);
+        let _ = app.emit("upload-progress", ProgressEvent { transfer_id: transfer_id.clone(), file_name: name.clone(), uploaded: 0, total: 0 });
+        let mk = c.request(reqwest::Method::from_bytes(b"MKCOL").unwrap(), &dir_path).send().await.map_err(|e| e.to_string())?;
+        if !mk.status().is_success() && mk.status().as_u16() != 405 {
+            return Err(format!("HTTP {}", mk.status()));
+        }
+        let mut files = Vec::new();
+        let mut dirs = Vec::new();
+        collect_tree(&lp, &lp, &mut files, &mut dirs).await?;
+        // 先建所有子目录，空目录才不会丢
+        for (rel, _) in &dirs {
+            let rel_path = rel.to_string_lossy().replace('\\', "/");
+            let url = join_url(&dir_path, &rel_path);
+            let mk = c.request(reqwest::Method::from_bytes(b"MKCOL").unwrap(), &url).send().await.map_err(|e| e.to_string())?;
+            if !mk.status().is_success() && mk.status().as_u16() != 405 {
+                return Err(format!("创建目录 {rel_path} 失败：HTTP {}", mk.status()));
+            }
+        }
+        for (rel, abs) in files {
+            let bytes = tokio::fs::read(&abs).await.map_err(|e| e.to_string())?;
+            let size = bytes.len() as u64;
+            let rel_path = rel.to_string_lossy().replace('\\', "/");
+            let url = join_url(&dir_path, &rel_path);
+            let _ = app.emit("upload-progress", ProgressEvent { transfer_id: transfer_id.clone(), file_name: rel_path.clone(), uploaded: 0, total: size });
+            let r = c.put(&url).body(bytes).send().await.map_err(|e| e.to_string())?;
+            if !r.status().is_success() && r.status().as_u16() != 201 && r.status().as_u16() != 204 {
+                return Err(format!("上传 {rel_path} 失败：HTTP {}", r.status()));
+            }
+            let _ = app.emit("upload-progress", ProgressEvent { transfer_id: transfer_id.clone(), file_name: rel_path, uploaded: size, total: size });
+        }
+        return Ok(dir_path);
+    }
+    let total = meta.len();
     let name = lp.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "file".into());
     let base = dav_root_base(&cfg.url, upload_root.as_deref());
     let url = join_upload_name(&base, upload_path.as_deref(), &name);
@@ -771,6 +808,30 @@ pub async fn upload_local_file(app: AppHandle, state: State<'_, DavState>, local
     } else {
         Err(format!("HTTP {}", r.status()))
     }
+}
+
+/// 递归收集文件夹里的内容和子目录，返回 (相对根目录的路径, 绝对路径)
+fn collect_tree<'a>(
+    root: &'a std::path::Path,
+    dir: &'a std::path::Path,
+    files: &'a mut Vec<(std::path::PathBuf, std::path::PathBuf)>,
+    dirs: &'a mut Vec<(std::path::PathBuf, std::path::PathBuf)>,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + 'a>> {
+    Box::pin(async move {
+        let mut rd = tokio::fs::read_dir(dir).await.map_err(|e| e.to_string())?;
+        while let Some(entry) = rd.next_entry().await.map_err(|e| e.to_string())? {
+            let p = entry.path();
+            if p.is_dir() {
+                let rel = p.strip_prefix(root).unwrap_or(&p).to_path_buf();
+                dirs.push((rel, p.clone()));
+                collect_tree(root, &p, files, dirs).await?;
+            } else {
+                let rel = p.strip_prefix(root).unwrap_or(&p).to_path_buf();
+                files.push((rel, p));
+            }
+        }
+        Ok(())
+    })
 }
 
 #[cfg(test)]

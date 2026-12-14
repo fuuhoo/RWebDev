@@ -48,12 +48,32 @@ function setActiveUi() {
 }
 
 function setStatus(text: string, cls = "") { statusEl.textContent = text; statusEl.className = "status " + cls; }
-function toast(msg: string, isErr = false) {
+
+interface ToastAction {
+  label: string;
+  onClick: () => void | Promise<void>;
+}
+
+function toast(msg: string, isErr = false, action?: ToastAction) {
   const t = document.createElement("div");
   t.className = "toast" + (isErr ? " err" : "");
-  t.textContent = msg;
+  const text = document.createElement("span");
+  text.textContent = msg;
+  t.appendChild(text);
+  if (action) {
+    const btn = document.createElement("button");
+    btn.className = "ghost small";
+    btn.textContent = action.label;
+    btn.addEventListener("click", async () => {
+      t.remove();
+      try { await action.onClick(); }
+      catch (e) { toast("打开失败：" + e, true); }
+    });
+    t.appendChild(btn);
+  }
   document.body.appendChild(t);
-  setTimeout(() => t.remove(), 3200);
+  // 带操作按钮的提示停留久一点，不然来不及点
+  setTimeout(() => t.remove(), action ? 12000 : 3200);
 }
 
 function connId() { return activeConnectionId ?? undefined; }
@@ -120,7 +140,13 @@ const tableEvents = {
   onDownload: async (e: FileEntry) => {
     try {
       const saved = await api.downloadFile(e.path, connId());
-      toast("已保存到 " + saved);
+      toast(`已保存到 ${saved}`, false, {
+        label: "打开文件夹",
+        onClick: async () => {
+          const { revealItemInDir } = await import("@tauri-apps/plugin-opener");
+          await revealItemInDir(saved);
+        },
+      });
     } catch (err) { toast("下载失败：" + err, true); }
   },
   onPreview: async (e: FileEntry) => {
@@ -140,12 +166,9 @@ const tableEvents = {
   },
 };
 
-async function uploadFiles() {
+/** 上传一批本地文件到当前目录（按钮选文件和拖放共用这条路径） */
+async function uploadPaths(files: string[]) {
   if (!activeConnectionId) return toast("请先选择连接", true);
-  const { open } = await import("@tauri-apps/plugin-dialog");
-  const selected = await open({ multiple: true, directory: false });
-  if (!selected) return;
-  const files = Array.isArray(selected) ? selected : [selected];
   if (!files.length) return;
   // currentPath is relative to the DAV root URL (e.g. connection http://host/dav + currentPath "/webdav"
   // -> PUT http://host/dav/webdav/{filename}).
@@ -159,6 +182,63 @@ async function uploadFiles() {
   }
   refresh();
 }
+
+async function uploadFiles() {
+  const { open } = await import("@tauri-apps/plugin-dialog");
+  const selected = await open({ multiple: true, directory: false });
+  if (!selected) return;
+  await uploadPaths(Array.isArray(selected) ? selected : [selected]);
+}
+
+// ---- 拖放上传 ----
+// Tauri v2 在 Windows 上接管了 webview 的原生拖放，HTML5 的 drag 事件收不到文件路径，
+// 必须用 webview 的 onDragDropEvent。
+let dropOverlay: HTMLElement | null = null;
+let dropCount = 0;
+
+function showDropOverlay(count: number) {
+  if (count > 0) dropCount = count;
+  if (!dropOverlay) {
+    dropOverlay = document.createElement("div");
+    dropOverlay.className = "drop-overlay";
+    document.body.appendChild(dropOverlay);
+  }
+  dropOverlay.innerHTML = `<div class="drop-inner">
+      <div class="drop-icon">📥</div>
+      <div class="drop-title">松手即可上传${dropCount ? ` ${dropCount} 个文件` : ""}</div>
+      <div class="drop-sub">上传到当前目录</div>
+    </div>`;
+  dropOverlay.style.display = "flex";
+}
+
+function hideDropOverlay() {
+  dropCount = 0;
+  if (dropOverlay) dropOverlay.style.display = "none";
+}
+
+async function setupDragDrop() {
+  try {
+    const { getCurrentWebview } = await import("@tauri-apps/api/webview");
+    await getCurrentWebview().onDragDropEvent((ev) => {
+      const p = ev.payload;
+      if (p.type === "enter") {
+        showDropOverlay(p.paths.length);
+      } else if (p.type === "over") {
+        showDropOverlay(0);
+      } else if (p.type === "leave") {
+        hideDropOverlay();
+      } else if (p.type === "drop") {
+        hideDropOverlay();
+        if (!activeConnectionId) return toast("请先选择连接", true);
+        if (!p.paths.length) return;
+        uploadPaths(p.paths);
+      }
+    });
+  } catch (e) {
+    console.warn("拖放上传不可用", e);
+  }
+}
+setupDragDrop();
 
 api.onProgress((e) => progress.update(e)).catch(() => {});
 
